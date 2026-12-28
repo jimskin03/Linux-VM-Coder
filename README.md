@@ -50,6 +50,62 @@ curl http://127.0.0.1:3000/health
 
 When `MCP_TOKEN` is set, configure the client with the MCP endpoint `http://<host>:3000/mcp/<MCP_TOKEN>` (or the equivalent HTTPS URL if using a secure tunnel). The token is part of the URL: keep it private. An empty token disables MCP authentication and is not safe for a reachable network endpoint.
 
+## Built-in OAuth 2.1 (for clients such as Gemini)
+
+Some cloud MCP clients (for example Gemini custom connected apps) call your server from the internet and expect OAuth instead of a token in the URL. Linux VM Coder includes its own OAuth 2.1 authorization server, so no Supabase or other external identity provider is needed.
+
+1. Generate secrets and add them to `.env`:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"   # OAUTH_CLIENT_ID
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"   # OAUTH_CLIENT_SECRET
+node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"   # OAUTH_ADMIN_PASSWORD
+```
+
+```dotenv
+OAUTH_ENABLED=true
+OAUTH_ISSUER=https://your-mcp-host.example.com
+OAUTH_CLIENT_ID=<generated client id>
+OAUTH_CLIENT_SECRET=<generated client secret>
+OAUTH_ADMIN_PASSWORD=<generated passphrase>
+OAUTH_ALLOW_DCR=true
+```
+
+2. Rebuild, restart, and publish port `3000` over HTTPS (for example a Cloudflare Tunnel, or Tailscale Funnel on a port other than one reserved for another service). Keep `HOST=127.0.0.1` and never publish the admin port `3001`.
+
+```bash
+pnpm run build
+pnpm start
+```
+
+3. In the client's "Connect to an MCP server" dialog:
+
+- **MCP Server URL:** `https://your-mcp-host.example.com/mcp`
+- **Client ID / Client secret:** the `OAUTH_CLIENT_ID` and `OAUTH_CLIENT_SECRET` values (leave blank if the client registers itself through Dynamic Client Registration).
+
+When the client redirects you to the consent page, check the client and redirect URI, enter `OAUTH_ADMIN_PASSWORD`, and click **Approve**.
+
+How it behaves:
+
+- `GET /.well-known/oauth-protected-resource` (also `/mcp` suffix) and `GET /.well-known/oauth-authorization-server` publish discovery metadata.
+- `/oauth/authorize` (authorization code + PKCE S256), `/oauth/token` (code exchange and refresh-token rotation), `/oauth/revoke`, and `/oauth/register` (when `OAUTH_ALLOW_DCR=true`).
+- A confidential client may omit PKCE; if it sends a `code_challenge`, S256 is enforced. Public clients must use PKCE S256.
+- With `OAUTH_ENABLED=true`, `/mcp` and `/` require `Authorization: Bearer <access_token>` and otherwise return `401` with a `WWW-Authenticate` header pointing at the resource metadata. If `MCP_TOKEN` is also set, `/mcp/<MCP_TOKEN>` keeps working for clients that use the URL token.
+- Clients, authorization codes, and tokens are stored as SHA-256 hashes in `OAUTH_STORE_PATH` (mode `0600`), so sessions survive restarts.
+- With `OAUTH_ENABLED=false` (default) nothing changes.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OAUTH_ENABLED` | `false` | Turn on the built-in OAuth 2.1 server and protect `/mcp` and `/` with Bearer tokens. |
+| `OAUTH_ISSUER` | derived | Public base URL, e.g. `https://your-mcp-host.example.com`. Derived from forwarded headers or the Host header when empty. |
+| `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` | empty | Static confidential client credentials. |
+| `OAUTH_ADMIN_PASSWORD` | empty | Passphrase required on the consent page. Required when OAuth is enabled. |
+| `OAUTH_ALLOW_DCR` | `true` | Allow Dynamic Client Registration at `POST /oauth/register`. |
+| `OAUTH_ALLOWED_REDIRECT_URIS` | empty | Optional comma-separated redirect URI allowlist for the static client. |
+| `OAUTH_ACCESS_TOKEN_TTL` | `3600` | Access token lifetime in seconds. |
+| `OAUTH_REFRESH_TOKEN_TTL` | `2592000` | Refresh token lifetime in seconds. |
+| `OAUTH_STORE_PATH` | `.mcp-oauth-server.json` | Persistent OAuth store. |
+
 ## Google Colab MCP
 
 The default upstream configuration enables only `colab-mcp`. Install Astral `uv` on the VM so the server can launch `uvx`:

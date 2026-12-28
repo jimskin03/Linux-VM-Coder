@@ -26,6 +26,11 @@ import {
   type InstructionContext,
 } from "./lib/instruction-context.js";
 import { getChatGptToolProfile } from "./lib/tool-profile.js";
+import {
+  loadOAuthConfig,
+  mountOAuthServer,
+  validateOAuthConfig,
+} from "./lib/oauth-server.js";
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -99,13 +104,33 @@ app.use(express.json({ limit: "50mb" }));
 // ChatGPT co the goi "/" hoac "/mcp" — ho tro ca hai.
 // Neu dat MCP_TOKEN, endpoint doi thanh "/<token>" + "/mcp/<token>" va cac path
 // khong co token se tra 401 (chong scan tunnel URL / trang web goi vao localhost).
-const MCP_PATHS = MCP_TOKEN ? [`/${MCP_TOKEN}`, `/mcp/${MCP_TOKEN}`] : ["/", "/mcp"];
+// Built-in OAuth 2.1 (optional). When enabled, "/" and "/mcp" require a Bearer
+// access token issued by this server; "/mcp/<MCP_TOKEN>" keeps working as a
+// secondary path for clients that authenticate via the URL token.
+const oauthConfig = loadOAuthConfig();
+const OAUTH_ENABLED = oauthConfig.enabled;
+{
+  const oauthError = validateOAuthConfig(oauthConfig);
+  if (oauthError) {
+    console.error(`[OAuth] ${oauthError}`);
+    process.exit(1);
+  }
+}
+
+const TOKEN_PATHS = MCP_TOKEN ? [`/${MCP_TOKEN}`, `/mcp/${MCP_TOKEN}`] : [];
+const MCP_PATHS = OAUTH_ENABLED
+  ? ["/", "/mcp", ...TOKEN_PATHS]
+  : MCP_TOKEN
+    ? TOKEN_PATHS
+    : ["/", "/mcp"];
 const MCP_PATHS_SET = new Set(MCP_PATHS);
 // /health is unauthenticated, and startup output may be collected in logs.
 // Keep the real token only in the route matcher, never in diagnostic output.
-const DISPLAY_MCP_PATHS = MCP_TOKEN
-  ? ["/[REDACTED_MCP_TOKEN]", "/mcp/[REDACTED_MCP_TOKEN]"]
-  : MCP_PATHS;
+const DISPLAY_MCP_PATHS = OAUTH_ENABLED
+  ? ["/", "/mcp", ...(MCP_TOKEN ? ["/[REDACTED_MCP_TOKEN]", "/mcp/[REDACTED_MCP_TOKEN]"] : [])]
+  : MCP_TOKEN
+    ? ["/[REDACTED_MCP_TOKEN]", "/mcp/[REDACTED_MCP_TOKEN]"]
+    : MCP_PATHS;
 
 app.use((req, res, next) => {
   const started = Date.now();
@@ -150,7 +175,9 @@ app.use((req, res, next) => {
   next();
 });
 
-if (MCP_TOKEN) {
+const oauth = OAUTH_ENABLED ? mountOAuthServer(app, oauthConfig) : null;
+
+if (MCP_TOKEN && !OAUTH_ENABLED) {
   // 404 chu KHONG phai 401: theo chuan MCP, 401 la tin hieu "can OAuth" — client
   // (ChatGPT) se di tim OAuth metadata, khong thay, roi treo. 404 = khong co gi o day.
   for (const unguarded of ["/", "/mcp"]) {
@@ -287,9 +314,11 @@ async function handleMcpDelete(req: express.Request, res: express.Response): Pro
 }
 
 for (const mcpPath of MCP_PATHS) {
-  app.post(mcpPath, handleMcpPost);
-  app.get(mcpPath, handleMcpGet);
-  app.delete(mcpPath, handleMcpDelete);
+  const guards: express.RequestHandler[] =
+    oauth && (mcpPath === "/" || mcpPath === "/mcp") ? [oauth.requireBearer] : [];
+  app.post(mcpPath, ...guards, handleMcpPost);
+  app.get(mcpPath, ...guards, handleMcpGet);
+  app.delete(mcpPath, ...guards, handleMcpDelete);
 }
 
 sessionManager.startCleanup();
@@ -318,7 +347,15 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`  Default cwd: ${workspaceRoot}`);
   console.log(`  Full machine access: ON (no path restrictions)`);
   console.log(`  Session recovery: ${SESSION_RECOVERY ? "ON" : "OFF"}`);
-  console.log(`  Auth:      ${MCP_TOKEN ? "ON (MCP_TOKEN in URL path)" : "OFF — dat MCP_TOKEN trong .env!"}`);
+  console.log(
+    `  Auth:      ${
+      OAUTH_ENABLED
+        ? `ON (OAuth 2.1 Bearer on /mcp${MCP_TOKEN ? " + MCP_TOKEN URL path" : ""})`
+        : MCP_TOKEN
+          ? "ON (MCP_TOKEN in URL path)"
+          : "OFF — dat MCP_TOKEN trong .env!"
+    }`
+  );
   console.log(`  PID:       ${process.pid}`);
   console.log("========================================");
   console.log("  Dang chay... (Ctrl+C de dung)");

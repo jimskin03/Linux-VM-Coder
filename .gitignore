@@ -10,6 +10,8 @@ profiles/*
 !profiles/chatgpt-connector-description.txt
 .mcp-state/
 .mcp-oauth/
+.mcp-oauth-server.json
+.mcp-oauth-server.json.tmp
 .codex-remote-attachments/
 .env
 terminals/

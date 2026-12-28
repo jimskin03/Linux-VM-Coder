@@ -180,7 +180,7 @@ export function createSessionManager(config: SessionManagerConfig): SessionManag
   function scheduleDeleteGrace(sessionId: string): void {
     cancelDeleteGrace(sessionId);
     console.log(
-      `[MCP] Session DELETE — giữ ${SESSION_DELETE_GRACE_MS / 1000}s để tool call đang chạy: ${sessionId}`
+      `[MCP] Session DELETE — keeping session for ${SESSION_DELETE_GRACE_MS / 1000}s to allow running tool calls to finish: ${sessionId}`
     );
     deleteGraceTimers[sessionId] = setTimeout(() => {
       delete deleteGraceTimers[sessionId];
